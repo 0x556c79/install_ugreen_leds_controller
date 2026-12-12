@@ -14,7 +14,8 @@ from test_installer import FIXTURES, SOURCE
 # /usr/bin paths inside the fake clone, not the remapped host path.
 HOST_PATH = re.compile(r"(?<!s\|)/(?=(?:etc|sys|usr|lib|mnt)/)")
 OWNED_FILES = re.search(r"^readonly PERSIST_FILES=\((.*)\)$", SOURCE, re.M).group(1).split()
-ARTIFACT_COMMIT = re.search(r'^readonly IDX_ARTIFACT_COMMIT="(\w+)"$', SOURCE, re.M).group(1)
+ARTIFACT_COMMIT = re.search(r'^readonly IDX_LEGACY_ARTIFACT_COMMIT="(\w+)"$', SOURCE, re.M).group(1)
+ANNUAL_ARTIFACT_COMMIT = re.search(r'^readonly IDX_ANNUAL_ARTIFACT_COMMIT="(\w+)"$', SOURCE, re.M).group(1)
 # Probes also pass --output; only the module download gets this longer limit.
 DOWNLOAD = "--max-time 120"
 SCRIPTS_COMMIT = re.search(r'^readonly IDX_UPSTREAM_COMMIT="(\w+)"$', SOURCE, re.M).group(1)
@@ -1162,6 +1163,39 @@ else cat "$MOUNTS"; fi''')
                 self.assertTrue(api_calls)
                 self.assertTrue(all(f"?ref={ref}" in line for line in api_calls), api_calls)
 
+    def test_truenas_27_keeps_the_beta_profile_and_resolves_only_the_exact_artifact(self):
+        for model, version, cached_source, artifact_available in (
+                ("iDX6011 Pro", "27.0", None, True),
+                ("iDX6011 Pro", "27.0.0", None, True),
+                ("iDX6012", "27.0.0", "idx6011:legacy", True),
+                ("iDX6011 Pro", "27.0.1", None, False)):
+            with self.subTest(model=model, version=version):
+                host = self.host()
+                (host.tree / "etc/version").write_text(f"{version}\n")
+                (host.tree / "sys/class/dmi/id/product_name").write_text(f"{model}\n")
+                if cached_source:
+                    host.persist.mkdir(parents=True)
+                    (host.persist / ".module-source").write_text(f"{cached_source}\n")
+                host.stub("curl", """
+echo "curl $*" >> "$CALLS"
+if [[ "$*" != *--head* ]]; then exit 7; fi
+case "$*" in
+    *"/TrueNAS-27/27.0.0/"*) printf 200 ;;
+    *) printf 404 ;;
+esac
+""")
+                result = host.run("--yes", "--dry-run", "--persist-dir", str(host.persist))
+                artifact_version = "27.0.0" if artifact_available else version
+                head_calls = [line for line in host.take_calls().splitlines() if "--head" in line]
+                self.assertEqual(len(head_calls), 1, head_calls)
+                self.assertIn(f"/{ANNUAL_ARTIFACT_COMMIT}/build-scripts/truenas/build/tags/v0.4-beta/"
+                              f"TrueNAS-27/{artifact_version}/led-ugreen.ko", head_calls[0])
+                if artifact_available:
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("--module-file", result.stderr)
+
     def test_old_beta_marker_downloads_the_pinned_module_once(self):
         host = self.host()
         host.persist.mkdir(parents=True)
@@ -1542,6 +1576,59 @@ esac''')
                 self.assertEqual(result.returncode, 9, result.stdout + result.stderr)
                 self.assertIn("FAILED:", result.stdout)
                 self.assertNotIn("SUCCESS:", result.stdout)
+
+    def test_authenticated_proxy_is_omitted_from_idx_install_log_and_report(self):
+        host = self.idx_host()
+        proxy = "http://example-user:proxy-secret$literal@example.invalid:3128"
+        for command in ("curl", "git"):
+            (host.bin / command).rename(host.bin / f"fake-{command}")
+        host.stub("curl", """
+for arg; do
+    [[ "$arg" != "$EXPECTED_PROXY" ]] || printf '%s\n' "$arg" >&2
+done
+exec fake-curl "$@"
+""")
+        host.stub("git", """
+if [[ "$1" == -c ]]; then
+    [[ "$2" == "http.proxy=$EXPECTED_PROXY" && "$4" == "https.proxy=$EXPECTED_PROXY" ]] || exit 1
+    printf '%s\n' "$2" >&2
+    shift 4
+fi
+exec fake-git "$@"
+""")
+        result = host.run("--idx-test", "install", "--persist-dir", str(host.persist),
+                          "--http-proxy", proxy, HEAD_COMMIT=SCRIPTS_COMMIT, EXPECTED_PROXY=proxy)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = next(host.persist.parent.glob("ugreen-idx-test-*/feedback.md"))
+        for output in (result.stdout + result.stderr, report.read_text(),
+                       report.with_name("install.log").read_text()):
+            self.assertNotIn("proxy-secret", output)
+            self.assertNotIn("example-user", output)
+        self.assertIn("Configure the authenticated proxy separately", report.read_text())
+        self.assertIn(f"--proxy {proxy}", host.take_calls())
+
+    def test_post_init_command_quotes_proxy_argument(self):
+        host = self.host()
+        proxy = "http://proxy$literal.example.invalid:3128"
+        self.install(host, host.persist)
+        result = host.run("--yes", "--persist-dir", str(host.persist), "--http-proxy", proxy)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        command = self.init_command(result)
+        parsed = subprocess.check_output(
+            ["bash", "-c", f"set -- {command}\nprintf '%s\\n' \"${{@: -2}}\""], text=True
+        )
+        self.assertEqual(parsed.splitlines(), ["--http-proxy", proxy])
+
+    def test_invalid_proxy_diagnostic_omits_input(self):
+        host = self.host()
+        for proxy in ("socks5://example-user:proxy-secret@example.invalid:1080",
+                      "http://example-user:proxy secret@example.invalid:3128"):
+            with self.subTest(proxy=proxy):
+                result = host.run("--http-proxy", proxy)
+                self.assertEqual(result.returncode, 1)
+                self.assertNotIn("example-user", result.stdout + result.stderr)
+                self.assertNotIn("proxy secret", result.stdout + result.stderr)
+                self.assertNotIn("proxy-secret", result.stdout + result.stderr)
 
     def test_idx_test_prints_the_recovery_command_before_the_install(self):
         host = self.idx_host()

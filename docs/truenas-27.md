@@ -33,7 +33,7 @@ build-scripts/truenas/build/
 4. `27.0` and `27.0.0` are the same annual release. If `-v 27.0` (or
    `/etc/version`) gives the short form, the installer also tries `27.0.0`,
    and does not print a fallback warning for it.
-5. Within the `27.0` train, a missing point release falls back to an earlier
+5. For the stable profile, a missing point release within the `27.0` train falls back to an earlier
    one (for example `27.0.1` → `27.0.0`) with the usual ABI warning. It never
    crosses into `25.10` or another train.
 6. If the GitHub API cannot be reached at all, the hardcoded table maps any
@@ -41,15 +41,13 @@ build-scripts/truenas/build/
 
 ## The beta profile on 27
 
-The pinned `v0.4-beta` artifact tree covers only the 25.04 and 25.10 trains.
-It has no 27 artifact, so:
+`auto` selects `v0.4-beta` for exact `iDX6011 Pro` DMI and retains it on
+`iDX6011` or `iDX6012` installations already using that profile. The stable
+driver lacks the parameters these models need.
 
-- `auto` keeps the stable `gh-actions` module on 27, including for
-  `iDX6011 Pro`; the same applies to an `iDX6011`/`iDX6012` install whose
-  `.module-source` still says `idx6011:`.
-- An explicit `--controller-source idx6011` stops with the list of covered
-  releases and points at the stable tree instead of loading a mismatched
-  module.
+The pinned [TrueNAS 27 beta artifact tree](https://github.com/miskcoo/ugreen_leds_controller/tree/c8dfc90b57c335f440dca4384c8b94050cee8390/build-scripts/truenas/build/tags/v0.4-beta/TrueNAS-27) contains `27.0.0`. The beta profile always
+requires an exact artifact. If a later release has no prebuilt module, use
+`--module-file` with a trusted beta module built for the running kernel.
 
 See [README](../README.md#idx6011--idx6011-pro-upstream-beta-test) for the beta
 profile itself.
@@ -83,7 +81,8 @@ support and does not know the `TrueNAS-27` directory. Update it.
 artifact for that exact release (or the API is reachable but the probe
 returned 404). Check the
 [build tree](https://github.com/miskcoo/ugreen_leds_controller/tree/gh-actions/build-scripts/truenas/build/TrueNAS-27)
-and pin a covered release with `-v`, for example `-v 27.0.0`.
+for your running release. If its artifact is missing, use `--module-file`
+to import a driver built for your running kernel.
 
 **`Network error while checking …`** — a proxy or DNS problem, not a missing
 artifact. Behind a proxy, see [Using a proxy](proxy.md).
@@ -98,7 +97,7 @@ unchanged, and physical LED mapping still needs a report.
 
 ## Post Init
 
-After a successful run the installer prints the exact command for
+After a successful run the installer prints the command for
 **System Settings → Advanced → Init/Shutdown Scripts**, including `-v` when the
-run was pinned and the proxy flag when one was used. A pinned `-v 27.0.0` keeps
+run was pinned. A pinned `-v 27.0.0` keeps
 that version until you remove it after a TrueNAS update.

@@ -51,11 +51,11 @@ an interactive shell. The installer does not read or rewrite the environment.
 
 ## Persistence and Post Init
 
-The proxy is not written to disk. It is only used for the current run and is
-included in the Post Init command the installer prints, for example:
+The installer uses the supplied proxy for the current run. When the URL has
+no credentials, the generated Post Init command also includes it.
 
 ```bash
-/bin/bash "/mnt/tank/apps/leds_controller/install_ugreen_leds_controller.sh" --yes --socks5-proxy "socks5h://127.0.0.1:1080"
+/bin/bash "/mnt/tank/apps/leds_controller/install_ugreen_leds_controller.sh" --yes --socks5-proxy socks5h://127.0.0.1:1080
 ```
 
 That is the run that downloads a new module after a TrueNAS update. If the
@@ -66,9 +66,11 @@ the beta download follows the same route.
 
 ## Security
 
-Proxy credentials are redacted in log lines (`http://***:***@host:port`), but
-the Post Init command printed at the end contains the URL verbatim so it can be
-pasted into the TrueNAS UI. Do not paste that command into a public issue.
+The installer omits authenticated proxy URLs from logs, feedback reports, and
+the printed Post Init command. To use an authenticated proxy at boot, have
+your Post Init script set `https_proxy` or `ALL_PROXY` from a file readable only
+by root before calling the installer. Passing credentials on the command line
+can expose them in shell history and process listings.
 
 ## Verify
 
@@ -83,7 +85,7 @@ sudo bash install_ugreen_leds_controller.sh -v 27.0.0 --dry-run --yes \
   --socks5-proxy 127.0.0.1:1080
 ```
 
-The preview starts with the redacted proxy URL and prints the resolved
+The preview identifies the proxy type and prints the resolved
 `Module URL:` line, which proves the network path works.
 
 ## Troubleshooting
@@ -95,7 +97,8 @@ of two proxies is not supported.
 match the flag. `--http-proxy socks5://…` is rejected on purpose; use
 `--socks5-proxy` for SOCKS.
 
-**`Network error while checking <url>` followed by `Proxy in use: …`** — the
+**`Network error while checking <url>` followed by `HTTP proxy in use` or
+`SOCKS5 proxy in use`** — the
 proxy did not answer or could not reach GitHub. Check it with the `curl -x`
 command above, then rerun. A 404 is reported separately as a missing artifact,
 so this message always means connectivity.

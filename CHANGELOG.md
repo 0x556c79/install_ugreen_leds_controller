@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- `--module-file PATH` imports a trusted local LED driver, validates its kernel
+  and profile, and caches it for offline boots (#33).
 - TrueNAS 27 support. Releases now follow an annual scheme (`27.0`, `27.0.0`)
   and upstream publishes the module under `TrueNAS-27/<version>/` in the
   stable `gh-actions` build tree. The installer discovers `TrueNAS-<major>`
@@ -20,15 +22,10 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
-- `auto` keeps the stable `gh-actions` profile on releases the pinned
-  `v0.4-beta` artifact tree does not cover (TrueNAS 27 and newer), even for
-  `iDX6011 Pro`, instead of selecting a profile whose artifact cannot exist.
-  Forcing `--controller-source idx6011` there names the covered 25.04/25.10
-  trains and points at the stable tree.
-- A malformed or conflicting proxy flag stops the run before any network
-  access. Proxy credentials are redacted in logs, and the value is carried into
-  the `--idx-test install` child and the printed Post Init command; it is not
-  written to disk.
+- iDX systems retain their selected beta profile on TrueNAS 27. The installer
+  uses the exact tagged beta artifact for 27.0.0.
+- Authenticated proxy URLs are omitted from the Post Init command and feedback
+  logs. Credential-free proxy arguments are shell-quoted for reuse.
 
 ## [3.0.0] - 2026-11-25
 
