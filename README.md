@@ -43,18 +43,15 @@ If upstream confirms another model as working and you have tested this installer
 
 ### TrueNAS 27
 
-TrueNAS 27 moved to an annual release scheme: `27.0` replaces the fish-themed
-codenames and releases are numbered like `27.0.0`. Upstream publishes the
-prebuilt modules under a matching `TrueNAS-27/` directory in the stable
-[`gh-actions` build tree](https://github.com/miskcoo/ugreen_leds_controller/tree/gh-actions/build-scripts/truenas/build),
-for example `TrueNAS-27/27.0.0/led-ugreen.ko`.
+TrueNAS 27 uses annual version numbers (`27.0`, `27.0.0`) and publishes its
+modules under `TrueNAS-27/<version>/` in the stable
+[`gh-actions` build tree](https://github.com/miskcoo/ugreen_leds_controller/tree/gh-actions/build-scripts/truenas/build)
+instead of a codename directory. The installer resolves that layout
+automatically, treats `27.0` and `27.0.0` as the same release, and keeps the
+stable module there because the pinned `v0.4-beta` profile has no 27 artifact.
+No 27 hardware reports exist yet; the model checklist above is unchanged.
 
-The installer finds that directory automatically and treats `27.0` and `27.0.0`
-as the same release, so no manual codename mapping is needed. The experimental
-`v0.4-beta` profile has no 27 artifact, so `auto` keeps the stable module there.
-No TrueNAS 27 hardware reports exist yet; the model checklist above is unchanged.
-See [docs/truenas-27.md](docs/truenas-27.md) for the resolution rules,
-verification commands and troubleshooting.
+Details, verification and troubleshooting: [docs/truenas-27.md](docs/truenas-27.md).
 
 ### iDX6011 / iDX6011 Pro upstream beta test
 
@@ -86,10 +83,10 @@ kernel; it never falls back to an older version, stable module, or old fork.
 The 25.10.5 beta artifact has been checked against kernel
 `6.12.95-production+truenas` and the upstream tagged build log.
 
-On TrueNAS 27 the pinned tree has no artifact. `auto` therefore keeps the stable
-`gh-actions` module even for `iDX6011 Pro`, and an explicit
-`--controller-source idx6011` stops with the list of covered releases instead of
-loading a mismatched module.
+On TrueNAS 27 the pinned tree has no artifact, so `auto` stays on stable even
+for `iDX6011 Pro`, and an explicit `--controller-source idx6011` names the
+covered releases instead of loading a mismatched module.
+See [docs/truenas-27.md](docs/truenas-27.md#the-beta-profile-on-27).
 
 For exact `iDX6011` only, the installed beta disk monitor uses the reported
 bay order `ata3 ata4 ata5 ata6 ata1 ata2`. This changes the ATA table only.
@@ -303,36 +300,22 @@ Options:
 
 ### Proxy Support
 
-When GitHub is only reachable through a proxy, pass it explicitly:
+On a network where GitHub is only reachable through a proxy, pass it on the
+command line:
 
 ```bash
-# HTTP/HTTPS proxy (Clash, sing-box, v2ray, ...)
 sudo bash install_ugreen_leds_controller.sh --http-proxy 127.0.0.1:7890
-
-# SOCKS5 proxy: a bare host:port is treated as socks5h:// (DNS via the proxy)
 sudo bash install_ugreen_leds_controller.sh --socks5-proxy 127.0.0.1:1080
 ```
 
-Both flags accept a full URL (`http://`, `https://`, `socks5://`, `socks5h://`,
-optionally with `user:pass@`). Only one may be given, and a malformed or
-conflicting value stops the run before any network access.
+Both flags apply to every GitHub request and to `git clone`, accept optional
+credentials, and stop before any network access when malformed or mixed. A bare
+`host:port` becomes `http://` or `socks5h://` (remote DNS). The value is not
+stored; the printed Post Init command includes it, and `--idx-test install`
+passes it to the child. Without a flag, curl/git still honor
+`https_proxy`/`ALL_PROXY` unless `sudo` drops them.
 
-The proxy is used for every GitHub request — API discovery, codename probing,
-module probes and the module download — and for `git clone`, without changing
-git's global configuration. A normal boot that downloads nothing still makes no
-network calls.
-
-Without a flag, curl and git keep honoring `https_proxy`/`ALL_PROXY`; `sudo`
-usually drops those variables, so the flags are the reliable way to use a proxy
-from an interactive shell. The value is not written to disk. It is included in
-the Post Init command the installer prints, which is the run that downloads
-after a TrueNAS update. Credentials are redacted in log lines, but the printed
-Post Init command contains the URL verbatim, so do not paste it publicly.
-
-`--idx-test install` passes the same proxy to the child installer.
-
-See [docs/proxy.md](docs/proxy.md) for accepted URL forms, verification
-commands and troubleshooting.
+Details, security notes, verification and troubleshooting: [docs/proxy.md](docs/proxy.md).
 
 ### Uninstalling
 
@@ -393,14 +376,9 @@ rm /mnt/<POOL>/<PATH>/leds_controller/.version
 /mnt/<POOL>/<PATH>/leds_controller/install_ugreen_leds_controller.sh --yes
 ```
 
-**Downloads fail behind a proxy:**
-
-```bash
-# Check the proxy and the 27 artifact directly, then rerun with the flag
-curl -x http://127.0.0.1:7890 -I \
-  https://raw.githubusercontent.com/miskcoo/ugreen_leds_controller/gh-actions/build-scripts/truenas/build/TrueNAS-27/27.0.0/led-ugreen.ko
-sudo bash install_ugreen_leds_controller.sh --yes --http-proxy 127.0.0.1:7890
-```
+**Downloads fail behind a proxy:** the error names the proxy in use; test it
+with `curl -x <proxy> -I <module URL>` and rerun with the flag.
+See [docs/proxy.md](docs/proxy.md#troubleshooting).
 
 **Verify module is loaded:**
 
