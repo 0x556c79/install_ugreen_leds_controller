@@ -5,6 +5,7 @@ IFS=$'\n\t'
 # Mounts this run made writable, oldest first.
 REMOUNTED_RW=()
 MODULE_SWAP_ACTIVE=false
+LOCAL_MODULE_STAGE=""
 # Services the exit hook starts: stopped by this run, or due up on a failed update.
 PREVIOUSLY_ACTIVE_LED_SERVICES=()
 
@@ -15,6 +16,7 @@ cleanup() {
     local i service
     # The exit status is already decided; a failed restore must not change it.
     set +e
+    if [ -n "${LOCAL_MODULE_STAGE:-}" ]; then rm -f -- "${LOCAL_MODULE_STAGE}"; fi
     # Every failure between the start of a module swap and the new module running ends here.
     if [ "${MODULE_SWAP_ACTIVE:-false}" = "true" ]; then
         restore_previous_module
@@ -39,18 +41,29 @@ help() {
     echo "Options:"
     echo "  -h, --help            Print this help"
     echo "  -v <version>          Use predefined TrueNAS version (format: X.Y.Z or X.Y.Z.W)"
+    echo "                        TrueNAS 27+ is annual (27.0 or 27.0.0)"
     echo "                        If not specified, will be extracted from /etc/version"
     echo
+    echo "  --module-file <path>  Import a trusted led-ugreen.ko built for the running kernel"
     echo "  --persist-dir <path>  Specify custom persistent storage directory (must be under /mnt/)"
     echo "  --use-current-dir     Use current working directory for leds_controller/ folder (must be under /mnt/)"
     echo "                        A leds_controller/ folder at the script location takes priority"
     echo "  --pool-path <path>    Specify ZFS pool path under /mnt/ for persistent storage"
+    echo "  --http-proxy <url>    Reach GitHub through an HTTP(S) proxy"
+    echo "                        (http://host:port, or host:port for http://)"
+    echo "  --socks5-proxy <url>  Reach GitHub through a SOCKS5 proxy"
+    echo "                        (socks5h://host:port recommended; a bare host:port"
+    echo "                        becomes socks5h:// so DNS is resolved by the proxy)"
+    echo "                        Only one proxy may be given. Without either flag,"
+    echo "                        curl/git still honor https_proxy/ALL_PROXY (sudo"
+    echo "                        may drop them)"
     echo "  --controller-source <auto|upstream|idx6011>"
     echo "                        Select controller profile (default: auto)"
     echo "                        auto: stable upstream, except exact iDX6011 Pro DMI"
     echo "                        and iDX6011/iDX6012 installs already on idx6011"
-    echo "                        upstream: force stable upstream master"
+    echo "                        upstream: force stable upstream gh-actions modules"
     echo "                        idx6011: force experimental upstream v0.4-beta"
+    echo "                        (exact pinned artifacts, including TrueNAS 27.0.0)"
     echo
     echo "  --idx-test <collect|install>  Collect hardware feedback or run a backed-up beta test"
     echo "                        Combines only with --persist-dir, --dry-run and --yes"
@@ -76,6 +89,10 @@ help() {
     echo "  # Force the experimental upstream iDX profile"
     echo "  sudo bash install_ugreen_leds_controller.sh --controller-source idx6011"
     echo
+    echo "  # Download through a local proxy (Clash, sing-box, v2ray, ...)"
+    echo "  sudo bash install_ugreen_leds_controller.sh --http-proxy 127.0.0.1:7890"
+    echo "  sudo bash install_ugreen_leds_controller.sh --socks5-proxy 127.0.0.1:1080"
+    echo
     echo "  # Uninstall (preview with --dry-run first)"
     echo "  sudo bash install_ugreen_leds_controller.sh --uninstall --dry-run"
     echo "  sudo bash install_ugreen_leds_controller.sh --uninstall"
@@ -87,26 +104,36 @@ readonly REPO_NAME="ugreen_leds_controller"
 readonly SCRIPT_REPO_URL="https://github.com/miskcoo/ugreen_leds_controller.git"
 readonly IDX_UPSTREAM_TAG="v0.4-beta"
 readonly IDX_UPSTREAM_COMMIT="c830a2293cf5c67c58e5a98ca339b089b2b13fc3"
-readonly IDX_ARTIFACT_COMMIT="f7f3766146637858e557b1c5c8dbd1e6e0f7d9b7"
-readonly IDX_MODULE_SOURCE="idx6011:miskcoo/ugreen_leds_controller@${IDX_UPSTREAM_TAG}:${IDX_UPSTREAM_COMMIT}:${IDX_ARTIFACT_COMMIT}:build-scripts/truenas/build/tags/${IDX_UPSTREAM_TAG}"
+readonly IDX_LEGACY_ARTIFACT_COMMIT="f7f3766146637858e557b1c5c8dbd1e6e0f7d9b7"
+readonly IDX_ANNUAL_ARTIFACT_COMMIT="c8dfc90b57c335f440dca4384c8b94050cee8390"
 # Uninstall removes these in order; the last four prove the folder is an install, so they go last.
 readonly PERSIST_FILES=(ugreen-leds.conf install_ugreen_leds_controller.sh led-ugreen.ko.previous led-ugreen.ko .version .module-source .installer-source)
 readonly HELPER_SCRIPTS=(ugreen-diskiomon ugreen-netdevmon ugreen-netdevmon-multi ugreen-probe-leds ugreen-power-led)
 
-# Fetch available TrueNAS builds from GitHub (deferred until after arg parsing)
+# Fetch available TrueNAS builds from GitHub (deferred until after arg parsing).
+# Captures both naming schemes: TrueNAS-SCALE-<Codename> (<= 25.10) and the
+# annual TrueNAS-<major> directory TrueNAS 27 publishes (TrueNAS-27/27.0.0/).
 fetch_truenas_versions() {
     echo "Fetching available TrueNAS versions from GitHub..."
-    KMOD_DIRS=$(curl -s --connect-timeout 10 --max-time 30 "${API_URL}" | sed -n 's/.*"name":[[:space:]]*"\(TrueNAS-SCALE-[^"]*\)".*/\1/p' || true)
+    KMOD_DIRS=$(run_proxy_request curl -s --connect-timeout 10 --max-time 30 "${CURL_PROXY_ARGS[@]}" "${API_URL}" | sed -n 's/.*"name":[[:space:]]*"\(TrueNAS-[A-Za-z0-9._-]*\)".*/\1/p' || true)
 
     if [ -z "${KMOD_DIRS}" ]; then
         echo "Warning: Could not fetch versions from GitHub API, using the built-in codename table"
     fi
 }
+MODULE_FILE=""
 TRUENAS_VERSION=""
 PERSIST_DIR=""
 USE_CURRENT_DIR=false
 POOL_PATH=""
 CONTROLLER_SOURCE="auto"
+HTTP_PROXY_URL=""
+SOCKS5_PROXY_URL=""
+PROXY_URL=""
+PROXY_KIND=""
+# Empty unless a proxy was requested; expanded into every curl/git call.
+CURL_PROXY_ARGS=()
+GIT_PROXY_ARGS=()
 DRY_RUN=false
 AUTO_YES=false
 FORCE=false
@@ -136,6 +163,11 @@ while [[ $# -gt 0 ]]; do
             TRUENAS_VERSION="$2"
             shift 2
             ;;
+        --module-file)
+            require_flag_value "$@"
+            MODULE_FILE="$2"
+            shift 2
+            ;;
         --persist-dir)
             require_flag_value "$@"
             PERSIST_DIR="$2"
@@ -153,6 +185,16 @@ while [[ $# -gt 0 ]]; do
         --controller-source)
             require_flag_value "$@"
             CONTROLLER_SOURCE="$2"
+            shift 2
+            ;;
+        --http-proxy)
+            require_flag_value "$@"
+            HTTP_PROXY_URL="$2"
+            shift 2
+            ;;
+        --socks5-proxy)
+            require_flag_value "$@"
+            SOCKS5_PROXY_URL="$2"
             shift 2
             ;;
         --idx-test)
@@ -187,8 +229,13 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+if [ -n "$MODULE_FILE" ] && { [ "$UNINSTALL" = true ] || [ -n "$IDX_TEST_MODE" ]; }; then
+    echo "--module-file cannot be combined with --uninstall or --idx-test." >&2
+    exit 1
+fi
+
 if [ -n "$IDX_TEST_MODE" ] && { [ "$UNINSTALL" = true ] || [ "$FORCE" = true ] || [ -n "$TRUENAS_VERSION" ] || [ "$CONTROLLER_SOURCE" != auto ] || [ "$USE_CURRENT_DIR" = true ] || [ -n "$POOL_PATH" ]; }; then
-    echo "--idx-test accepts only --persist-dir, --dry-run and --yes as additional options." >&2
+    echo "--idx-test accepts only --persist-dir, --http-proxy, --socks5-proxy, --dry-run and --yes as additional options." >&2
     exit 1
 fi
 
@@ -215,6 +262,109 @@ log() {
 log_separator() {
     printf '%*s\n' "80" '' | tr ' ' '-'
 }
+
+# curl or git diagnostics can include the proxy URL.
+run_proxy_request() {
+    if [[ "${PROXY_URL:-}${https_proxy:-}${HTTPS_PROXY:-}${all_proxy:-}${ALL_PROXY:-}" == *@* ]]; then
+        "$@" 2>/dev/null
+    else
+        "$@"
+    fi
+}
+
+# Prints a proxy URL curl/git accept, or an error. A bare host:port gets a
+# scheme: http:// for --http-proxy, socks5h:// for --socks5-proxy (remote DNS,
+# which is what a SOCKS proxy needs to reach GitHub from a censored network).
+normalize_proxy_url() {
+    local kind="$1"
+    local value="$2"
+
+    case "$value" in
+        *[[:space:][:cntrl:]]*)
+            echo "Proxy URL must not contain whitespace or control characters." >&2
+            return 1
+            ;;
+    esac
+
+    case "$value" in
+        *://*) ;;
+        *)
+            if [ "$kind" = "socks5" ]; then
+                value="socks5h://${value}"
+            else
+                value="http://${value}"
+            fi
+            ;;
+    esac
+
+    case "$kind" in
+        http)
+            case "$value" in
+                http://?*|https://?*) ;;
+                *)
+                    echo "Invalid HTTP proxy: use http://host:port, https://host:port or host:port." >&2
+                    return 1
+                    ;;
+            esac
+            ;;
+        socks5)
+            case "$value" in
+                socks5://?*|socks5h://?*) ;;
+                *)
+                    echo "Invalid SOCKS5 proxy: use socks5://host:port, socks5h://host:port or host:port." >&2
+                    return 1
+                    ;;
+            esac
+            ;;
+        *)
+            echo "Internal error: unknown proxy kind '${kind}'." >&2
+            return 1
+            ;;
+    esac
+
+    printf '%s\n' "$value"
+}
+
+# Builds the arguments appended to every curl and git call. Runs after argument
+# parsing so the flags are known, and before anything touches the network.
+configure_proxy() {
+    if [ -n "${HTTP_PROXY_URL}" ] && [ -n "${SOCKS5_PROXY_URL}" ]; then
+        echo "Use either --http-proxy or --socks5-proxy, not both." >&2
+        exit 1
+    fi
+
+    if [ -n "${HTTP_PROXY_URL}" ]; then
+        PROXY_URL=$(normalize_proxy_url http "${HTTP_PROXY_URL}") || exit 1
+        PROXY_KIND="HTTP"
+    elif [ -n "${SOCKS5_PROXY_URL}" ]; then
+        PROXY_URL=$(normalize_proxy_url socks5 "${SOCKS5_PROXY_URL}") || exit 1
+        PROXY_KIND="SOCKS5"
+    else
+        return 0
+    fi
+
+    CURL_PROXY_ARGS=(--proxy "${PROXY_URL}")
+    # -c per invocation: keep git's global/system config untouched.
+    GIT_PROXY_ARGS=(-c "http.proxy=${PROXY_URL}" -c "https.proxy=${PROXY_URL}")
+    log "Using ${PROXY_KIND} proxy"
+}
+
+configure_proxy
+
+# TrueNAS version from the system. TrueNAS 27 replaced the fish-themed codenames
+# with an annual scheme, so /etc/version may report 27.0 or 27.0.0 while the
+# upstream build tree publishes TrueNAS-27/27.0.0/led-ugreen.ko.
+OS_VERSION=""
+if [ -r "/etc/version" ]; then
+    OS_VERSION=$(sed -n 's/^\([0-9]\{1,\}\.[0-9]\{1,\}\(\.[0-9]\{1,\}\)*\).*/\1/p' /etc/version | head -1 || true)
+fi
+
+# Keep the legacy pin so existing 25.x caches retain their source marker.
+case "${TRUENAS_VERSION:-${OS_VERSION}}" in
+    2[7-9].*|3[0-9].*) readonly IDX_ARTIFACT_COMMIT="${IDX_ANNUAL_ARTIFACT_COMMIT}" ;;
+    *) readonly IDX_ARTIFACT_COMMIT="${IDX_LEGACY_ARTIFACT_COMMIT}" ;;
+esac
+readonly IDX_MODULE_SOURCE="idx6011:miskcoo/ugreen_leds_controller@${IDX_UPSTREAM_TAG}:${IDX_UPSTREAM_COMMIT}:${IDX_ARTIFACT_COMMIT}:build-scripts/truenas/build/tags/${IDX_UPSTREAM_TAG}"
 
 read_system_product_name() {
     local product=""
@@ -279,7 +429,7 @@ select_controller_profile() {
     if [ "${CONTROLLER_PROFILE}" = "idx6011" ]; then
         log "Controller source profile: idx6011 (miskcoo/ugreen_leds_controller ${IDX_UPSTREAM_TAG})"
     else
-        log "Controller source profile: upstream (miskcoo/ugreen_leds_controller master)"
+        log "Controller source profile: upstream (scripts: master, modules: gh-actions build tree)"
     fi
     if [ -n "${SYSTEM_PRODUCT_NAME}" ]; then
         log "Detected system product: ${SYSTEM_PRODUCT_NAME}"
@@ -739,7 +889,16 @@ run_idx_test() {
     script=$(readlink -f "$0")
     idx_test_prepare_install >> "$IDX_TEST_DIR/install.log" 2>&1
     printf 'Backup saved. If this session ends, recover with: sudo bash %q\nInstalling the upstream beta; please wait...\n' "$IDX_TEST_DIR/rollback.sh"
-    if bash "$script" --controller-source idx6011 --persist-dir "$PERSIST_DIR" --yes >> "$IDX_TEST_DIR/install.log" 2>&1; then
+    # The child downloads the module itself (and may clone), so it needs the proxy.
+    local -a child_args=(--controller-source idx6011 --persist-dir "$PERSIST_DIR" --yes)
+    if [ -n "${PROXY_URL:-}" ]; then
+        if [ "${PROXY_KIND:-}" = "SOCKS5" ]; then
+            child_args+=(--socks5-proxy "${PROXY_URL}")
+        else
+            child_args+=(--http-proxy "${PROXY_URL}")
+        fi
+    fi
+    if bash "$script" "${child_args[@]}" >> "$IDX_TEST_DIR/install.log" 2>&1; then
         idx_test_load_cached_module >> "$IDX_TEST_DIR/install.log" 2>&1
         # Give short-lived monitor startup failures time to surface.
         sleep 2
@@ -904,7 +1063,7 @@ determine_persistent_directory() {
 
 determine_persistent_directory
 
-# main's auto put these models on the fork, and stable cannot drive them.
+# Retain the beta profile for existing iDX installs that need its driver.
 if [ "${CONTROLLER_SOURCE}" = "auto" ] && [ "${CONTROLLER_PROFILE}" = "upstream" ] &&
     [[ "${SYSTEM_PRODUCT_NAME}" == *iDX601[12]* ]] &&
     [[ "$(cat "${PERSIST_DIR}/.module-source" 2>/dev/null)" == idx6011:* ]]; then
@@ -939,12 +1098,6 @@ fi
 # ============================================================================
 # Read-Only Filesystem Detection
 # ============================================================================
-
-# Get TrueNAS version from system
-OS_VERSION=""
-if [ -r "/etc/version" ]; then
-    OS_VERSION=$(sed -n 's/^\([0-9]\{1,\}\.[0-9]\{1,\}\(\.[0-9]\{1,\}\)*\).*/\1/p' /etc/version | head -1 || true)
-fi
 
 check_and_remount_readonly() {
     local mount_point="$1"
@@ -1257,7 +1410,7 @@ find_codename_for_version() {
         # Use GitHub API to check if this codename directory contains our version
         local check_api_url="https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/contents/${BUILD_PATH}/${dir_name}/${version}?ref=${ARTIFACT_REF}"
 
-        if curl --silent --fail --connect-timeout 10 --max-time 30 "${check_api_url}" > /dev/null 2>&1; then
+        if curl --silent --fail --connect-timeout 10 --max-time 30 "${CURL_PROXY_ARGS[@]}" "${check_api_url}" > /dev/null 2>&1; then
             found_codename="$dir_name"
             log "Found matching codename: ${dir_name}" >&2
             break
@@ -1267,21 +1420,33 @@ find_codename_for_version() {
     # If not found via GitHub, try hardcoded fallback
     if [ -z "$found_codename" ]; then
         log "Could not find codename via GitHub, trying fallback mapping..." >&2
-        local version_series
-        version_series=$(echo "$version" | cut -d'.' -f1,2)
+        local version_major
+        version_major=$(echo "$version" | cut -d'.' -f1)
 
-        case "$version_series" in
-            "24.10") found_codename="TrueNAS-SCALE-ElectricEel" ;;
-            "24.04") found_codename="TrueNAS-SCALE-Dragonfish" ;;
-            "25.04") found_codename="TrueNAS-SCALE-Fangtooth" ;;
-            "25.10") found_codename="TrueNAS-SCALE-Goldeye" ;;
-            *)
-                echo "Unsupported TrueNAS SCALE version: ${version}." >&2
-                echo "No precompiled kernel module found in repository." >&2
-                echo "Please build the kernel module manually." >&2
-                exit 1
+        # TrueNAS 27+ uses an annual scheme: TrueNAS-<major>/<version>, no codename.
+        case "$version" in
+            2[7-9].*|3[0-9].*)
+                found_codename="TrueNAS-${version_major}"
                 ;;
         esac
+
+        if [ -z "$found_codename" ]; then
+            local version_series
+            version_series=$(echo "$version" | cut -d'.' -f1,2)
+
+            case "$version_series" in
+                "24.10") found_codename="TrueNAS-SCALE-ElectricEel" ;;
+                "24.04") found_codename="TrueNAS-SCALE-Dragonfish" ;;
+                "25.04") found_codename="TrueNAS-SCALE-Fangtooth" ;;
+                "25.10") found_codename="TrueNAS-SCALE-Goldeye" ;;
+                *)
+                    echo "Unsupported TrueNAS SCALE version: ${version}." >&2
+                    echo "No precompiled kernel module found in repository." >&2
+                    echo "To import a trusted module for the running kernel, rerun with --module-file /path/to/led-ugreen.ko." >&2
+                    exit 1
+                    ;;
+            esac
+        fi
 
         log "Using fallback codename: ${found_codename}" >&2
     fi
@@ -1304,7 +1469,7 @@ probe_module_url() {
         --write-out '%{http_code}' \
         --output /dev/null \
         --connect-timeout 10 --max-time 30 \
-        "${url}" 2>/dev/null) || http_code="000"
+        "${CURL_PROXY_ARGS[@]}" "${url}" 2>/dev/null) || http_code="000"
     case "$http_code" in
         200) return 0 ;;
         404) return 1 ;;
@@ -1327,6 +1492,9 @@ probe_candidate_url() {
     if [ "$probe_result" -eq 2 ]; then
         echo "Network error while checking ${url}." >&2
         echo "Cannot tell whether this kernel module exists; check the connection and rerun." >&2
+        if [ -n "${PROXY_URL}" ]; then
+            echo "${PROXY_KIND} proxy in use. Check that it is reachable." >&2
+        fi
         exit 1
     fi
     return "$probe_result"
@@ -1349,7 +1517,12 @@ resolve_module_url() {
     version_patch_str=$(echo "$running_version" | cut -d. -f3)
 
     if [ "${CONTROLLER_PROFILE}" = "idx6011" ]; then
-        candidate_url="${REPO_URL}/${codename}/${running_version}/led-ugreen.ko"
+        local artifact_version="$running_version"
+        # The short annual form names the same release as the three-part artifact.
+        if [[ "$codename" =~ ^TrueNAS-[0-9]+$ && -z "$version_patch_str" ]]; then
+            artifact_version="${running_version}.0"
+        fi
+        candidate_url="${REPO_URL}/${codename}/${artifact_version}/led-ugreen.ko"
         log "Probing exact experimental module: ${candidate_url}"
 
         if probe_candidate_url "$candidate_url"; then
@@ -1357,16 +1530,24 @@ resolve_module_url() {
             return 0
         fi
 
-        echo "Exact upstream ${IDX_UPSTREAM_TAG} kernel module not found for TrueNAS SCALE ${running_version}." >&2
+        echo "Exact upstream ${IDX_UPSTREAM_TAG} kernel module not found for TrueNAS ${running_version}." >&2
         echo "The experimental iDX6011 Pro profile does not use older-version or third-party fallbacks." >&2
-        echo "Tagged artifacts currently cover the 25.04 and 25.10 release trains:" >&2
+        echo "Check the pinned beta build tree for exact artifacts:" >&2
         echo "  https://github.com/${REPO_OWNER}/${REPO_NAME}/tree/${ARTIFACT_REF}/${BUILD_PATH}" >&2
+        echo "To import a trusted beta module for the running kernel, rerun with --module-file /path/to/led-ugreen.ko." >&2
         exit 1
     fi
 
     # Build ordered candidate list: exact running version, then descending patch variants
     local -a candidates
     candidates=("$running_version")
+
+    # Annual scheme: 27.0 and 27.0.0 name the same release, but upstream
+    # publishes only the three-part form under TrueNAS-27/.
+    case "$running_version" in
+        *.*.*) ;;
+        *.*) candidates+=("${running_version}.0") ;;
+    esac
 
     if [[ "$version_patch_str" =~ ^[0-9]+$ ]]; then
         version_patch=$(( 10#$version_patch_str ))
@@ -1390,13 +1571,15 @@ resolve_module_url() {
 
         if probe_candidate_url "$candidate_url"; then
             MODULE_URL="$candidate_url"
-            if [ "$candidate" != "$running_version" ]; then
+            if [ "$candidate" != "$running_version" ] && [ "$candidate" = "${running_version}.0" ]; then
+                log "Using ${candidate} for TrueNAS ${running_version} (same annual release, three-part artifact name)"
+            elif [ "$candidate" != "$running_version" ]; then
                 echo ""
                 echo "=========================================="
                 echo "WARNING: Using fallback kernel module"
                 echo "=========================================="
                 echo ""
-                echo "  WARNING: Kernel sources for TrueNAS SCALE ${running_version} are unavailable."
+                echo "  WARNING: Kernel sources for TrueNAS ${running_version} are unavailable."
                 echo "           Falling back to sources from ${candidate}."
                 echo "           The kernel module will be built against an older minor release;"
                 echo "           if the kernel ABI has changed, the module may not load correctly."
@@ -1408,9 +1591,9 @@ resolve_module_url() {
     done
 
     # All candidates exhausted: prints an error and exits
-    echo "Kernel module not found for TrueNAS SCALE ${running_version}."
+    echo "Kernel module not found for TrueNAS ${running_version}."
     echo "No fallback module available within the ${version_major} release train."
-    echo "Please build the kernel module manually."
+    echo "To import a trusted module for the running kernel, rerun with --module-file /path/to/led-ugreen.ko."
     exit 1
 }
 
@@ -1418,12 +1601,90 @@ resolve_module_url() {
 # Version Tracking and Smart Download Logic
 # ============================================================================
 
+validate_downloaded_module() {
+    local module_file="$1"
+    local module_info
+    local module_kernel
+    local running_kernel
+    local required_parameter
+
+    if [ ! -s "${module_file}" ]; then
+        echo "Downloaded kernel module is empty." >&2
+        return 1
+    fi
+
+    if ! module_info=$(modinfo "${module_file}" 2>&1); then
+        echo "Downloaded file is not a valid kernel module:" >&2
+        echo "${module_info}" >&2
+        return 1
+    fi
+
+    if [ "${CONTROLLER_PROFILE}" = "idx6011" ]; then
+        for required_parameter in write_protocol num_netdev_leds num_disk_leds; do
+            if ! grep -Eq "^parm:[[:space:]]+${required_parameter}:" <<< "${module_info}"; then
+                echo "Downloaded module is missing required ${IDX_UPSTREAM_TAG} parameter: ${required_parameter}" >&2
+                return 1
+            fi
+        done
+
+    fi
+    if [ "${2:-}" = local ]; then
+        local name
+        name=$(modinfo -F name "${module_file}") || return 1
+        if [ "${name//-/_}" != led_ugreen ]; then
+            echo "Expected module led_ugreen, got ${name}." >&2
+            return 1
+        fi
+    fi
+    if [ "${CONTROLLER_PROFILE}" = idx6011 ] || [ "${2:-}" = local ]; then
+        module_kernel=$(modinfo -F vermagic "${module_file}" 2>/dev/null | awk '{print $1}')
+        running_kernel=$(uname -r)
+        if [ "${module_kernel}" != "${running_kernel}" ]; then
+            echo "Downloaded module kernel mismatch: expected ${running_kernel}, got ${module_kernel}." >&2
+            return 1
+        fi
+    fi
+
+    return 0
+}
+
+local_module_source() {
+    local digest
+    digest=$(sha256sum < "$1") || return 1
+    printf '%s:local:%s:%s\n' "${CONTROLLER_PROFILE}" "$(uname -r)" "${digest%% *}"
+}
+
 check_version_and_download() {
     local stored_version
     local stored_source
 
     stored_version=$(cat "${PERSIST_DIR}/.version" 2>/dev/null || true)
     stored_source=$(cat "${PERSIST_DIR}/.module-source" 2>/dev/null || true)
+
+    if [ -n "${MODULE_FILE}" ]; then
+        if [ ! -f "${MODULE_FILE}" ] || [ ! -r "${MODULE_FILE}" ] || [ ! -s "${MODULE_FILE}" ]; then
+            echo "Expected a readable, nonempty module file: ${MODULE_FILE}" >&2
+            exit 1
+        fi
+        local candidate
+        if [ "${DRY_RUN}" = true ]; then
+            candidate=$(realpath -- "${MODULE_FILE}")
+        else
+            LOCAL_MODULE_STAGE=$(mktemp --suffix=.ko "${PERSIST_DIR}/.led-ugreen.ko.download.XXXXXX")
+            cp -- "${MODULE_FILE}" "${LOCAL_MODULE_STAGE}"
+            candidate="${LOCAL_MODULE_STAGE}"
+        fi
+        validate_downloaded_module "${candidate}" local || exit 1
+        CONTROLLER_MODULE_SOURCE=$(local_module_source "${candidate}")
+        NEED_MODULE_DOWNLOAD=true
+        return 0
+    fi
+    if [[ "${stored_source}" == "${CONTROLLER_PROFILE}:local:"* ]] &&
+        [ -f "${PERSIST_DIR}/led-ugreen.ko" ] &&
+        [ "${stored_source}" = "$(local_module_source "${PERSIST_DIR}/led-ugreen.ko")" ]; then
+        log "Reusing verified local module for $(uname -r) and ${CONTROLLER_PROFILE}"
+        return 0
+    fi
 
     if [ "${stored_version}" != "${TRUENAS_VERSION}" ]; then
         log "TrueNAS version changed (${stored_version:-<none>} -> ${TRUENAS_VERSION})"
@@ -1520,7 +1781,7 @@ clone_controller_repository() {
     elif [ "${FORCE}" = "true" ]; then
         log "FORCE: re-cloning repository"
         needs_clone=true
-    elif [ "${NEED_MODULE_DOWNLOAD}" = "true" ]; then
+    elif [ "${NEED_MODULE_DOWNLOAD}" = "true" ] && [ -z "${MODULE_FILE}" ]; then
         log "Module changes in this run, refreshing repository"
         needs_clone=true
     elif [ "${stored_clone_source}" != "${SCRIPT_SOURCE_MARKER}" ]; then
@@ -1536,7 +1797,10 @@ clone_controller_repository() {
         fi
 
         rm -rf "${CLONE_NEW}" "${CLONE_OLD}"
-        if ! git clone --branch "${SCRIPT_REPO_BRANCH}" --single-branch "${SCRIPT_REPO_URL}" "${CLONE_NEW}" -q; then
+        if ! run_proxy_request git "${GIT_PROXY_ARGS[@]}" clone --branch "${SCRIPT_REPO_BRANCH}" --single-branch "${SCRIPT_REPO_URL}" "${CLONE_NEW}" -q; then
+            if [ -n "${PROXY_URL}" ]; then
+                echo "${PROXY_KIND} proxy in use. Check that it is reachable." >&2
+            fi
             abort_clone "Cloning ${SCRIPT_REPO_URL} failed."
             return 0
         fi
@@ -1606,43 +1870,6 @@ patch_config_template
 log_separator
 log "Installing kernel module..."
 
-validate_downloaded_module() {
-    local module_file="$1"
-    local module_info
-    local module_kernel
-    local running_kernel
-    local required_parameter
-
-    if [ ! -s "${module_file}" ]; then
-        echo "Downloaded kernel module is empty." >&2
-        return 1
-    fi
-
-    if ! module_info=$(modinfo "${module_file}" 2>&1); then
-        echo "Downloaded file is not a valid kernel module:" >&2
-        echo "${module_info}" >&2
-        return 1
-    fi
-
-    if [ "${CONTROLLER_PROFILE}" = "idx6011" ]; then
-        for required_parameter in write_protocol num_netdev_leds num_disk_leds; do
-            if ! grep -Eq "^parm:[[:space:]]+${required_parameter}:" <<< "${module_info}"; then
-                echo "Downloaded module is missing required ${IDX_UPSTREAM_TAG} parameter: ${required_parameter}" >&2
-                return 1
-            fi
-        done
-
-        module_kernel=$(modinfo -F vermagic "${module_file}" 2>/dev/null | awk '{print $1}')
-        running_kernel=$(uname -r)
-        if [ "${module_kernel}" != "${running_kernel}" ]; then
-            echo "Downloaded module kernel mismatch: expected ${running_kernel}, got ${module_kernel}." >&2
-            return 1
-        fi
-    fi
-
-    return 0
-}
-
 install_kernel_module() {
     local module_dest="${PERSIST_DIR}/led-ugreen.ko"
     local module_download=""
@@ -1650,20 +1877,27 @@ install_kernel_module() {
     kernel_ver=$(uname -r)
 
     if [ "${NEED_MODULE_DOWNLOAD}" = "true" ]; then
-        log "Downloading kernel module to persistent directory..."
-        log "Module URL: ${MODULE_URL}"
+        if [ -z "${MODULE_FILE}" ]; then
+            log "Module URL: ${MODULE_URL}"
+        fi
         if [ "${DRY_RUN}" = "true" ]; then
-            log "DRY RUN: would download, validate, and atomically install module at ${module_dest}"
+            log "DRY RUN: would install validated module at ${module_dest} from ${MODULE_FILE:-${MODULE_URL}}"
+        elif [ -n "${LOCAL_MODULE_STAGE}" ]; then
+            module_download="${LOCAL_MODULE_STAGE}"
         else
             # A killed download leaves its temp file behind.
             rm -f -- "${PERSIST_DIR}"/.led-ugreen.ko.download.*
             # modinfo reads a path as a module file only when the name ends in .ko.
             module_download=$(mktemp --suffix=.ko "${PERSIST_DIR}/.led-ugreen.ko.download.XXXXXX")
-            if ! curl --fail --silent --show-error --location \
+            if ! run_proxy_request curl --fail --silent --show-error --location \
                 --connect-timeout 10 --max-time 120 \
+                "${CURL_PROXY_ARGS[@]}" \
                 --output "${module_download}" "${MODULE_URL}"; then
                 rm -f "${module_download}"
                 echo "Kernel module download failed." >&2
+                if [ -n "${PROXY_URL}" ]; then
+                    echo "${PROXY_KIND} proxy in use. Check that it is reachable." >&2
+                fi
                 exit 1
             fi
 
@@ -1672,14 +1906,15 @@ install_kernel_module() {
                 echo "Kernel module validation failed; the existing cached module was left untouched." >&2
                 exit 1
             fi
-
+        fi
+        if [ -n "${module_download}" ]; then
             chmod 644 "${module_download}"
             if [ -f "${module_dest}" ]; then
                 mv -f "${module_dest}" "${module_dest}.previous"
                 MODULE_SWAP_ACTIVE=true
             fi
             mv -f "${module_download}" "${module_dest}"
-            log "Kernel module downloaded and validated successfully"
+            log "Kernel module validated and installed successfully"
         fi
     else
         log "Kernel module download skipped (already up to date)"
@@ -2459,8 +2694,15 @@ fi
 if [ "${TRUENAS_VERSION}" != "${OS_VERSION}" ]; then
     INIT_COMMAND+=" -v ${TRUENAS_VERSION}"
 fi
+# The printed command can be copied into an iDX feedback report.
+if [ -n "${PROXY_URL}" ] && [[ "${PROXY_URL}" != *@* ]]; then
+    printf -v INIT_COMMAND '%s --%s-proxy %q' "${INIT_COMMAND}" "${PROXY_KIND,,}" "${PROXY_URL}"
+fi
 echo "  ${INIT_COMMAND}"
 echo "===================================================================================="
+if [[ "${PROXY_URL}" == *@* ]]; then
+    echo "Configure the authenticated proxy separately for Post Init with https_proxy or ALL_PROXY."
+fi
 if [ "${TRUENAS_VERSION}" != "${OS_VERSION}" ]; then
     echo "Remove -v ${TRUENAS_VERSION} from this command after the next TrueNAS update."
 fi

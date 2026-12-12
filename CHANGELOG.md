@@ -2,6 +2,31 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- `--module-file PATH` imports a trusted local LED driver, validates its kernel
+  and profile, and caches it for offline boots (#33).
+- TrueNAS 27 support. Releases now follow an annual scheme (`27.0`, `27.0.0`)
+  and upstream publishes the module under `TrueNAS-27/<version>/` in the
+  stable `gh-actions` build tree. The installer discovers `TrueNAS-<major>`
+  directories alongside the legacy codenames, treats `27.0` and `27.0.0` as
+  the same release, and falls back to `TrueNAS-27` when the GitHub API is
+  unreachable. `-v 27.0` and `-v 27.0.0` both work.
+- `--http-proxy <url>` and `--socks5-proxy <url>` for networks where GitHub is
+  only reachable through a proxy. They cover every curl call (version
+  discovery, codename probing, module probes and the module download) and
+  `git clone`, without touching git's global configuration. A bare `host:port`
+  becomes `socks5h://` for SOCKS5 so the proxy resolves DNS.
+
+### Changed
+
+- iDX systems retain their selected beta profile on TrueNAS 27. The installer
+  uses the exact tagged beta artifact for 27.0.0.
+- Authenticated proxy URLs are omitted from the Post Init command and feedback
+  logs. Credential-free proxy arguments are shell-quoted for reuse.
+
 ## [3.0.0] - 2026-11-25
 
 ### Behavior changes

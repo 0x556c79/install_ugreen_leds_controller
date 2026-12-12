@@ -41,6 +41,35 @@ The installer asks where to store its files. That folder must be under `/mnt/`, 
 
 If upstream confirms another model as working and you have tested this installer on it, feel free to open an issue or pull request here!
 
+### Installing a module you built
+
+When upstream has no binary for your release, build the driver for the kernel
+printed by `uname -r` using the [upstream TrueNAS build instructions](https://github.com/miskcoo/ugreen_leds_controller/blob/dd4847b55ca72f07f0a5fb1c8fb6861bcd90f564/build-scripts/truenas/README.md).
+Use the controller source for your hardware (`v0.4-beta` for the iDX beta profile).
+Import the resulting trusted file once:
+
+```bash
+sudo bash install_ugreen_leds_controller.sh --module-file "/path/to/led-ugreen.ko"
+```
+
+The installer validates the driver name, kernel release, and required beta parameters.
+A first installation still needs the controller scripts. After a successful load,
+the Init Script uses the persistent copy on subsequent boots with the same kernel
+and controller profile. You can remove the original file. If the kernel or profile
+changes, the installer looks for a prebuilt module again. To replace an import,
+run the same command with the new file. Use `--dry-run` to validate and preview.
+
+### TrueNAS 27
+
+TrueNAS 27 uses annual version numbers (`27.0`, `27.0.0`) and publishes its
+modules under `TrueNAS-27/<version>/` in the stable
+[`gh-actions` build tree](https://github.com/miskcoo/ugreen_leds_controller/tree/gh-actions/build-scripts/truenas/build)
+instead of a codename directory. The installer resolves that layout
+automatically and treats `27.0` and `27.0.0` as the same release.
+No 27 hardware reports exist yet; the model checklist above is unchanged.
+
+Details, verification and troubleshooting: [docs/truenas-27.md](docs/truenas-27.md).
+
 ### iDX6011 / iDX6011 Pro upstream beta test
 
 The `idx6011` profile uses official upstream `v0.4-beta`, pinned to
@@ -65,11 +94,15 @@ hardware support for it.
 The module comes from upstream's [tagged artifact tree](https://github.com/miskcoo/ugreen_leds_controller/tree/f7f3766146637858e557b1c5c8dbd1e6e0f7d9b7/build-scripts/truenas/build/tags/v0.4-beta),
 pinned to artifact commit `f7f3766146637858e557b1c5c8dbd1e6e0f7d9b7`. That tree
 supports exact versions 25.04.0-25.04.2.6 (there is no 25.04.2.2 artifact) and
-25.10.0-25.10.8; a newer TrueNAS needs a version bump of the `IDX_ARTIFACT_COMMIT` constant in the installer.
+25.10.0-25.10.8. Additional releases require a compatible local import or
+an updated upstream artifact pin.
 This profile requires an exact TrueNAS-version artifact and matching running
 kernel; it never falls back to an older version, stable module, or old fork.
 The 25.10.5 beta artifact has been checked against kernel
 `6.12.95-production+truenas` and the upstream tagged build log.
+
+On TrueNAS 27 the installer retains the selected controller profile. The pinned
+27.0.0 beta build is documented in [TrueNAS 27](docs/truenas-27.md).
 
 For exact `iDX6011` only, the installed beta disk monitor uses the reported
 bay order `ata3 ata4 ata5 ata6 ata1 ata2`. This changes the ATA table only.
@@ -251,27 +284,54 @@ The installer automatically handles configuration in the following priority orde
 ```
 Options:
   -h, --help            Print help message
-  -v <version>          Use specific TrueNAS version (e.g., 24.10.0)
+  -v <version>          Use specific TrueNAS version (e.g., 25.10.8 or 27.0.0)
+                        TrueNAS 27+ is annual: 27.0 and 27.0.0 are equivalent
 
+  --module-file <path>  Import a trusted kernel module for this kernel and profile
   --persist-dir <path>  Specify custom persistent storage directory (must be under /mnt/)
   --use-current-dir     Use current working directory for leds_controller/ folder (must be under /mnt/)
   --pool-path <path>    Specify ZFS pool path under /mnt/
+  --http-proxy <url>    Reach GitHub through an HTTP(S) proxy
+                        (http://host:port, or host:port for http://)
+  --socks5-proxy <url>  Reach GitHub through a SOCKS5 proxy
+                        (socks5h://host:port recommended; a bare host:port
+                        becomes socks5h:// so the proxy resolves DNS)
   --controller-source <auto|upstream|idx6011>
                         Select controller source profile (default: auto)
-                        auto: beta only for exact iDX6011 Pro DMI
-                        and iDX6011/iDX6012 installs already on idx6011
-                        upstream: force stable upstream master
+                        auto: stable gh-actions modules, except exact
+                        iDX6011 Pro and existing iDX beta installs
+                        upstream: force stable upstream gh-actions modules
                         idx6011: force experimental upstream v0.4-beta
 
   --idx-test <collect|install>
                         Collect hardware feedback or run a backed-up beta test
-                        Combines only with --persist-dir, --dry-run and --yes
+                        Combines only with --persist-dir, --http-proxy,
+                        --socks5-proxy, --dry-run and --yes
   --uninstall           Fully uninstall: stop services, unload modules, remove installer files
                         Other files in the storage folder stay
   --dry-run             Show actions without making changes
   --yes                 Non-interactive mode (skip all prompts)
   --force               Re-clone the upstream scripts and replace the LED configuration with the template
 ```
+
+### Proxy Support
+
+On a network where GitHub is only reachable through a proxy, pass it on the
+command line:
+
+```bash
+sudo bash install_ugreen_leds_controller.sh --http-proxy 127.0.0.1:7890
+sudo bash install_ugreen_leds_controller.sh --socks5-proxy 127.0.0.1:1080
+```
+
+Both flags apply to every GitHub request and to `git clone`, accept optional
+credentials, and stop before any network access when malformed or mixed. A bare
+`host:port` becomes `http://` or `socks5h://` (remote DNS). The printed Post Init
+command includes only credential-free proxy URLs. `--idx-test install` passes
+the configured proxy to its child. Without a flag, curl/git still honor
+`https_proxy`/`ALL_PROXY` unless `sudo` drops them.
+
+Details, security notes, verification and troubleshooting: [docs/proxy.md](docs/proxy.md).
 
 ### Uninstalling
 
@@ -301,7 +361,7 @@ In the persistent directory it deletes only the files the installer created. Any
 
 1. **First Run**: Downloads kernel module, clones the upstream scripts, installs them, copies installer
 2. **Subsequent Runs**: Checks version tracker, reuses existing files if version matches; a normal boot makes no network calls
-3. **Version Change**: Automatically downloads new kernel module and refreshes the upstream scripts when TrueNAS updates
+3. **Version Change**: Automatically downloads new kernel module and refreshes the upstream scripts when TrueNAS updates (on 27 from `TrueNAS-27/<version>/`)
 4. **Read-Only Detection**: Automatically adapts to read-only `/usr` filesystem and restores it when finished
 
 GitHub is needed whenever the module is re-downloaded, plus on a source change, `--force` or a missing clone, not at every boot. A failed clone only warns when no module re-download or `--force` needs it and the helper scripts and the `ugreen-diskiomon` unit are installed; otherwise the run stops. If the driver cannot be loaded, the run puts the previous module and services back and fails with a non-zero exit code instead of reporting success.
@@ -331,6 +391,10 @@ cat /mnt/<POOL>/<PATH>/leds_controller/.installer-source
 rm /mnt/<POOL>/<PATH>/leds_controller/.version
 /mnt/<POOL>/<PATH>/leds_controller/install_ugreen_leds_controller.sh --yes
 ```
+
+**Downloads fail behind a proxy:** the error names the proxy in use; test it
+with `curl -x <proxy> -I <module URL>` and rerun with the flag.
+See [docs/proxy.md](docs/proxy.md#troubleshooting).
 
 **Verify module is loaded:**
 
