@@ -53,6 +53,8 @@ The installer finds that directory automatically and treats `27.0` and `27.0.0`
 as the same release, so no manual codename mapping is needed. The experimental
 `v0.4-beta` profile has no 27 artifact, so `auto` keeps the stable module there.
 No TrueNAS 27 hardware reports exist yet; the model checklist above is unchanged.
+See [docs/truenas-27.md](docs/truenas-27.md) for the resolution rules,
+verification commands and troubleshooting.
 
 ### iDX6011 / iDX6011 Pro upstream beta test
 
@@ -328,6 +330,9 @@ after a TrueNAS update. Credentials are redacted in log lines, but the printed
 Post Init command contains the URL verbatim, so do not paste it publicly.
 
 `--idx-test install` passes the same proxy to the child installer.
+
+See [docs/proxy.md](docs/proxy.md) for accepted URL forms, verification
+commands and troubleshooting.
 
 ### Uninstalling
 
