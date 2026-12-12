@@ -2,6 +2,34 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- TrueNAS 27 support. Releases now follow an annual scheme (`27.0`, `27.0.0`)
+  and upstream publishes the module under `TrueNAS-27/<version>/` in the
+  stable `gh-actions` build tree. The installer discovers `TrueNAS-<major>`
+  directories alongside the legacy codenames, treats `27.0` and `27.0.0` as
+  the same release, and falls back to `TrueNAS-27` when the GitHub API is
+  unreachable. `-v 27.0` and `-v 27.0.0` both work.
+- `--http-proxy <url>` and `--socks5-proxy <url>` for networks where GitHub is
+  only reachable through a proxy. They cover every curl call (version
+  discovery, codename probing, module probes and the module download) and
+  `git clone`, without touching git's global configuration. A bare `host:port`
+  becomes `socks5h://` for SOCKS5 so the proxy resolves DNS.
+
+### Changed
+
+- `auto` keeps the stable `gh-actions` profile on releases the pinned
+  `v0.4-beta` artifact tree does not cover (TrueNAS 27 and newer), even for
+  `iDX6011 Pro`, instead of selecting a profile whose artifact cannot exist.
+  Forcing `--controller-source idx6011` there names the covered 25.04/25.10
+  trains and points at the stable tree.
+- A malformed or conflicting proxy flag stops the run before any network
+  access. Proxy credentials are redacted in logs, and the value is carried into
+  the `--idx-test install` child and the printed Post Init command; it is not
+  written to disk.
+
 ## [3.0.0] - 2026-11-25
 
 ### Behavior changes

@@ -13,17 +13,23 @@ See `CHANGELOG.md` for full version history and `README.md` for user-facing docu
 
 ## Supported TrueNAS SCALE Versions
 
-| Series | Codename |
-| ------ | -------- |
-| 24.04.x | Dragonfish |
-| 24.10.x | ElectricEel |
-| 25.04.x | Fangtooth |
-| 25.10.x | Goldeye |
+| Series | Build directory |
+| ------ | --------------- |
+| 24.04.x | `TrueNAS-SCALE-Dragonfish` |
+| 24.10.x | `TrueNAS-SCALE-ElectricEel` |
+| 25.04.x | `TrueNAS-SCALE-Fangtooth` |
+| 25.10.x | `TrueNAS-SCALE-Goldeye` |
+| 27.0.x | `TrueNAS-27` (annual scheme, no codename) |
 
-Stable upstream artifacts cover the table above. The experimental upstream
-`v0.4-beta` profile for iDX6011 Pro has exact-version artifacts only for the
-25.04 and 25.10 trains (the pinned artifact commit covers 25.04.0-25.04.2.6
-except 25.04.2.2, and 25.10.0-25.10.8); it must not fall back to an older module.
+Stable upstream artifacts cover the table above. TrueNAS 27 dropped the
+fish-themed codenames for an annual scheme (`27.0`, `27.0.0`), so its modules
+live under `TrueNAS-<major>/<version>/`; `fetch_truenas_versions()` discovers
+both directory styles and `27.0`/`27.0.0` resolve to the same artifact.
+
+The experimental upstream `v0.4-beta` profile for iDX6011 Pro has exact-version
+artifacts only for the 25.04 and 25.10 trains (the pinned artifact commit covers
+25.04.0-25.04.2.6 except 25.04.2.2, and 25.10.0-25.10.8); it must not fall back
+to an older module, and on any other release `auto` must stay on stable.
 
 ## Running the Script
 
@@ -47,6 +53,8 @@ sudo bash install_ugreen_leds_controller.sh -h            # help
 | `--persist-dir <path>` | Explicit persistent storage directory |
 | `--use-current-dir` | Use `$CWD/leds_controller/` for storage |
 | `--pool-path <path>` | ZFS pool path under `/mnt/` |
+| `--http-proxy <url>` | Send every GitHub request and `git clone` through an HTTP(S) proxy |
+| `--socks5-proxy <url>` | Same through SOCKS5; a bare `host:port` becomes `socks5h://` (remote DNS) |
 | `--controller-source <auto\|upstream\|idx6011>` | Exact Pro auto-selection, stable override, or manual upstream beta |
 | `--idx-test <collect\|install>` | Collect hardware feedback or run a backed-up beta installation test |
 | `--uninstall` | Full uninstall (services, modules, installer-owned files; other files in storage stay) |
@@ -62,12 +70,17 @@ The script is a single file organized into named functions. The main ones:
 | -------- | ------- |
 | `log()` | Timestamped stdout logging (UTC) |
 | `log_separator()` | Visual section divider |
+| `target_truenas_version()` | `-v` when given, else the `/etc/version` value |
+| `idx_beta_artifacts_available()` | True for the 25.04/25.10 trains the pinned beta tree covers, and for an unknown version (keeps the historical auto choice) |
+| `configure_proxy()` | Turns `--http-proxy`/`--socks5-proxy` into `CURL_PROXY_ARGS`/`GIT_PROXY_ARGS`; rejects both at once |
+| `normalize_proxy_url()` | Adds a scheme to a bare `host:port` (`http://`, `socks5h://`) and validates the result |
+| `redact_proxy_url()` | Hides `user:pass@` before a proxy URL is logged |
 | `cleanup()` | EXIT hook that ignores further signals; if a module swap never finished, restores the old module; starts any service the run stopped and did not restart, and those of an install already on this version when its update failed, then remounts `REMOUNTED_RW` read-only newest first, warning on failure. The clone stays for offline boots |
 | `help()` | Prints usage |
-| `fetch_truenas_versions()` | GitHub API discovery of codename folders; warns when the API returns nothing |
+| `fetch_truenas_versions()` | GitHub API discovery of build directories (legacy codenames and `TrueNAS-<major>`); warns when the API returns nothing |
 | `find_codename_for_version()` | Maps TrueNAS version → build codename, falling back to a hardcoded table |
 | `run_idx_test()` | Runs collection or a backed-up beta test with a feedback report and recovery script; the clone moves into the backup before that script exists, because recovery deletes it; a new test waits until the last one is rolled back |
-| `select_controller_profile()` | Selects stable master or the pinned upstream beta from CLI and exact DMI; runs again once the storage folder is known when an `iDX6011`/`iDX6012` install on `auto` is marked `idx6011:`, because stable cannot drive it |
+| `select_controller_profile()` | Selects stable or the pinned upstream beta from CLI, exact DMI and the release (beta artifacts only exist for 25.04/25.10, so 27 stays stable); runs again once the storage folder is known when an `iDX6011`/`iDX6012` install on `auto` is marked `idx6011:`, because stable cannot drive it |
 | `probe_candidate_url()` | Probes with one retry; a remaining network error stops the install |
 | `resolve_module_url()` | Resolves stable fallbacks or requires an exact tagged beta artifact; only a 404 moves to an older candidate |
 | `require_flag_value()` | Rejects a value flag whose value is missing or starts with a dash |
@@ -101,9 +114,10 @@ The script is a single file organized into named functions. The main ones:
 - Script must be run as **root**.
 - Persistent storage must be under `/mnt/<pool>/` — survives TrueNAS updates. Installs refuse any other location and paths with `"`, `'`, `\`, `&`, `|`, `%`, `$`, backtick or control characters; spaces and non-ASCII stay allowed. Uninstall has neither restriction.
 - TrueNAS SCALE mounts `/usr` and `/etc` read-only by default; the script detects this, remounts with write access as needed and restores read-only on exit.
-- Needs internet access to `raw.githubusercontent.com`, `api.github.com` and `github.com` only for a first install, a TrueNAS update, a source change, `--force` or a missing clone or module. A failed clone only warns when no module re-download or `--force` needs it and the scripts and a unit are installed. A normal boot with a matching module and clone makes no network calls. Codename lookup falls back to a hardcoded table.
+- Needs internet access to `raw.githubusercontent.com`, `api.github.com` and `github.com` only for a first install, a TrueNAS update, a source change, `--force` or a missing clone or module. A failed clone only warns when no module re-download or `--force` needs it and the scripts and a unit are installed. A normal boot with a matching module and clone makes no network calls. Codename lookup falls back to a hardcoded table (which includes `27.x` → `TrueNAS-27`).
+- `--http-proxy`/`--socks5-proxy` apply to every curl call and to `git clone` (`git -c http.proxy=… -c https.proxy=…`, never the global config). Bare `host:port` is normalized to `http://` or `socks5h://`; both flags at once, or a malformed URL, stops before any network access. Nothing is persisted: the value is only carried into the `--idx-test install` child and the printed Post Init command, and credentials are redacted in logs.
 - Runtime dependencies: `git`, `curl`, `modinfo`, `modprobe`, `insmod`, `rmmod`, `depmod`, `mount`, `realpath`, `systemctl`; `nano` for the interactive config edit, `dmidecode` when sysfs has no DMI name. `--idx-test` also needs `tar`, `sha256sum`, `journalctl` and `findmnt`.
-- `auto` selects upstream `v0.4-beta` only for exact DMI product `iDX6011 Pro`; all other models remain on stable `master`, except iDX6011/iDX6012 installs already on `idx6011`. `idx6011` is the explicit experimental override.
+- `auto` selects upstream `v0.4-beta` only for exact DMI product `iDX6011 Pro` on a release the pinned artifact tree covers (25.04/25.10); all other models, and every install on 27 or newer, remain on stable `gh-actions`. An `iDX6011`/`iDX6012` install already on `idx6011` stays there only while the version is covered. `idx6011` is the explicit experimental override.
 - The beta profile is pinned to tag commit `c830a2293cf5c67c58e5a98ca339b089b2b13fc3` and artifact commit `f7f3766146637858e557b1c5c8dbd1e6e0f7d9b7`. Its probe service must load the module with model-specific parameters before dependent monitors start.
 - A newer TrueNAS release needs `IDX_ARTIFACT_COMMIT` bumped: the beta profile only uses exact artifacts from that pinned tree.
 - iDX6011 Pro hardware and reboot acceptance passed on TrueNAS SCALE 25.10.8 (issue #23). The self-built module tooling kept for rollback until then is removed; the beta profile uses only upstream's pinned artifacts.
