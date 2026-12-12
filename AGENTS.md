@@ -4,9 +4,9 @@ Guidance for Agents when working in this repository.
 
 ## Project Overview
 
-A single Bash installer script that sets up the [ugreen_leds_controller](https://github.com/miskcoo/ugreen_leds_controller) on TrueNAS SCALE. It downloads a pre-built kernel module, installs systemd services, handles read-only root filesystems, and persists across system updates via ZFS pool storage.
+A single Bash installer script that sets up the [ugreen_leds_controller](https://github.com/miskcoo/ugreen_leds_controller) on TrueNAS SCALE. It downloads a pre-built kernel module or imports a trusted local build, installs systemd services, handles read-only root filesystems, and persists across system updates via ZFS pool storage.
 
-**Latest released version:** v3.0.0 (2026-11-25)
+**Latest released version:** v3.1.0 (2026-12-12)
 **Main file:** `install_ugreen_leds_controller.sh`
 
 See `CHANGELOG.md` for full version history and `README.md` for user-facing documentation.
@@ -40,6 +40,7 @@ sudo bash install_ugreen_leds_controller.sh --uninstall   # remove services, mod
 sudo bash install_ugreen_leds_controller.sh --dry-run     # preview actions without changes
 sudo bash install_ugreen_leds_controller.sh --yes         # non-interactive (Init Scripts)
 sudo bash install_ugreen_leds_controller.sh --controller-source idx6011 # force upstream beta
+sudo bash install_ugreen_leds_controller.sh --module-file /path/to/led-ugreen.ko # one-time import
 sudo bash install_ugreen_leds_controller.sh -h            # help
 ```
 
@@ -88,12 +89,12 @@ The script is a single file organized into named functions. The main ones:
 | `determine_persistent_directory()` | Selects, canonicalises and validates ZFS storage; uninstall also checks the installed unit and never creates it |
 | `check_and_remount_readonly()` | Detects and remounts read-only boot-pool datasets; records each success in `REMOUNTED_RW` |
 | `prepare_writable_system()` | Remounts `/usr` and `/etc` for install and uninstall; sets `READONLY_ROOT` |
-| `check_version_and_download()` | Smart download — skips if version and source are unchanged and the module is present; before a needed download it queues the monitors of an install already on this version for `cleanup()`, so a failed lookup still brings them up |
+| `check_version_and_download()` | Validates a local import before artifact lookup, reuses a matching local cache, or checks the downloaded module against version and source; before a needed download it queues the monitors of an install already on this version for `cleanup()`, so a failed lookup still brings them up |
 | `copy_installer_to_persistent_dir()` | Self-replicates for use as TrueNAS Init Script |
 | `clone_is_optional()` | True when no module change or `--force` needs the clone and the scripts and a unit are already installed |
 | `abort_clone()` | Removes the `CLONE_NEW` folder; continues when the clone is optional, otherwise stops. The working clone stays |
-| `clone_controller_repository()` | Refreshes the clone only on a module change, `--force`, a missing clone or a changed marker; verifies in `CLONE_NEW`, then swaps with two renames through `CLONE_OLD` |
-| `install_kernel_module()` | Downloads, validates, atomically caches, and installs the selected `.ko`, keeping the old one as `led-ugreen.ko.previous`, which the next run puts back if this one is killed; makes `/usr` writable only now, after the network steps |
+| `clone_controller_repository()` | Refreshes the clone only on a module download, `--force`, a missing clone or a changed marker; verifies in `CLONE_NEW`, then swaps with two renames through `CLONE_OLD` |
+| `install_kernel_module()` | Atomically caches and installs the validated local or downloaded `.ko`, keeping the old one as `led-ugreen.ko.previous`, which the next run puts back if this one is killed; makes `/usr` writable only now, after the network steps |
 | `unload_led_module()` | Records the module arguments and runs `rmmod`; a failure stops the run and `cleanup()` restarts the services |
 | `restore_previous_module()` | Puts `led-ugreen.ko.previous` back, also over an existing `/lib/modules` copy, and, unless it never left memory, reloads the cached module with its old arguments; a beta module that was not loaded before the run stays with the probe |
 | `module_load_failed()` | Clears `.version` only for a fresh download with no older module to return to, so the next run downloads again and a cached module keeps booting offline, then exits non-zero |
@@ -117,7 +118,12 @@ The script is a single file organized into named functions. The main ones:
 - Runtime dependencies: `git`, `curl`, `modinfo`, `modprobe`, `insmod`, `rmmod`, `depmod`, `mount`, `realpath`, `systemctl`; `nano` for the interactive config edit, `dmidecode` when sysfs has no DMI name. `--idx-test` also needs `tar`, `sha256sum`, `journalctl` and `findmnt`.
 - `auto` selects beta for exact iDX6011 Pro and retains it for existing iDX6011/iDX6012 beta installs.
 - Beta scripts use tag commit `c830a2293cf5c67c58e5a98ca339b089b2b13fc3`. Artifact pins are `f7f3766146637858e557b1c5c8dbd1e6e0f7d9b7` for legacy releases and `c8dfc90b57c335f440dca4384c8b94050cee8390` for annual releases.
-- Local modules use a profile-prefixed marker with the running kernel release and SHA-256. The beta probe supplies model-specific parameters. The iDX test workflow still requires its pinned artifact.
+- Local imports require `sha256sum`. Reuse the cached file on ordinary boots only when its digest, running kernel release and controller profile match `.module-source`. Keep the original file path out of Post Init commands. The beta probe supplies model-specific parameters. The iDX test workflow still requires its pinned artifact.
+
+## GitHub releases
+
+- Use the title `install_ugreen_leds_controller vX.Y.Z`, dated highlights, change sections and a full changelog comparison link. Update the version above and the release heading in `CHANGELOG.md`.
+- Attach `install_ugreen_leds_controller.sh` from the exact release tag as a standalone asset. Download it after publishing and compare it byte for byte with the tagged file.
 
 ## Validation
 
