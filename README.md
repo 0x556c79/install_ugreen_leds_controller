@@ -385,6 +385,15 @@ cat /mnt/<POOL>/<PATH>/leds_controller/.module-source
 cat /mnt/<POOL>/<PATH>/leds_controller/.installer-source
 ```
 
+**Kernel mismatch after a TrueNAS update**
+
+If the exact stable build is missing, the installer tries an earlier release
+in the same series. It checks the kernel release in the downloaded module's
+`vermagic` against `uname -r` before replacing the cached driver. If they differ,
+rerun the usual Init Script command once upstream publishes the matching build.
+You can also import a trusted build for the running kernel with `--module-file`.
+There is no need to delete `.version` after a rejected download.
+
 **Force module re-download:**
 
 ```bash
