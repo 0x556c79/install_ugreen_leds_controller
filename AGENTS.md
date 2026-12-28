@@ -6,7 +6,7 @@ Guidance for Agents when working in this repository.
 
 A single Bash installer script that sets up the [ugreen_leds_controller](https://github.com/miskcoo/ugreen_leds_controller) on TrueNAS SCALE. It downloads a pre-built kernel module or imports a trusted local build, installs systemd services, handles read-only root filesystems, and persists across system updates via ZFS pool storage.
 
-**Latest released version:** v3.1.0 (2026-12-12)
+**Latest released version:** v3.1.1 (2026-12-28)
 **Main file:** `install_ugreen_leds_controller.sh`
 
 See `CHANGELOG.md` for full version history and `README.md` for user-facing documentation.
@@ -118,6 +118,7 @@ The script is a single file organized into named functions. The main ones:
 - Runtime dependencies: `git`, `curl`, `modinfo`, `modprobe`, `insmod`, `rmmod`, `depmod`, `mount`, `realpath`, `systemctl`; `nano` for the interactive config edit, `dmidecode` when sysfs has no DMI name. `--idx-test` also needs `tar`, `sha256sum`, `journalctl` and `findmnt`.
 - `auto` selects beta for exact iDX6011 Pro and retains it for existing iDX6011/iDX6012 beta installs.
 - Beta scripts use tag commit `c830a2293cf5c67c58e5a98ca339b089b2b13fc3`. Artifact pins are `f7f3766146637858e557b1c5c8dbd1e6e0f7d9b7` for legacy releases and `c8dfc90b57c335f440dca4384c8b94050cee8390` for annual releases.
+- All downloaded modules, including stable fallbacks, must match the running kernel release before the installer swaps files or remounts `/usr`.
 - Local imports require `sha256sum`. Reuse the cached file on ordinary boots only when its digest, running kernel release and controller profile match `.module-source`. Keep the original file path out of Post Init commands. The beta probe supplies model-specific parameters. The iDX test workflow still requires its pinned artifact.
 
 ## GitHub releases

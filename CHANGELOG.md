@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [3.1.1] - 2026-12-28
+
+### Fixed
+
+- Check the kernel release of stable downloads before replacing the cached
+  driver or remounting `/usr`. This prevents the installer from trying to load
+  the TrueNAS 25.10.9 module on 25.10.10 while waiting for the matching build
+  ([#36](https://github.com/0x556c79/install_ugreen_leds_controller/issues/36)).
+
 ## [3.1.0] - 2026-12-12
 
 ### Added

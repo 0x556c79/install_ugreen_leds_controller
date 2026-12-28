@@ -34,7 +34,7 @@ build-scripts/truenas/build/
    `/etc/version`) gives the short form, the installer also tries `27.0.0`,
    and does not print a fallback warning for it.
 5. For the stable profile, a missing point release within the `27.0` train falls back to an earlier
-   one (for example `27.0.1` → `27.0.0`) with the usual ABI warning. It never
+   one (for example `27.0.1` → `27.0.0`) only if its kernel release matches. It never
    crosses into `25.10` or another train.
 6. If the GitHub API cannot be reached at all, the hardcoded table maps any
    `27.x` version to `TrueNAS-27`, so a cached module still boots offline.
@@ -88,8 +88,9 @@ to import a driver built for your running kernel.
 artifact. Behind a proxy, see [Using a proxy](proxy.md).
 
 **`WARNING: Using fallback kernel module`** — the exact version is missing and
-an earlier one in the same train is used. If the module then fails to load the
-kernel ABI changed; wait for an artifact for the exact release.
+the installer checks an earlier build in the same train. If its kernel release
+differs from `uname -r`, the installer stops before replacing the cached driver.
+Retry when the matching build is available or use `--module-file` with a trusted build.
 
 **Module loads but LEDs do not** — there are no TrueNAS 27 hardware reports
 yet. The model checklist in the [README](../README.md#compatibility) is

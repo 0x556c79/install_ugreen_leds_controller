@@ -49,7 +49,7 @@ class FakeHost:
         for command in ["modprobe", "insmod", "rmmod", "depmod", "nano"]:
             self.stub(command, f'echo "{command} $*" >> "$CALLS"')
         self.stub("uname", "echo test")
-        self.stub("modinfo", MODINFO + "echo fixture")
+        self.stub("modinfo", MODINFO + 'echo "test SMP preempt mod_unload modversions"')
         self.stub("mount", 'if (( $# )); then echo "mount $*" >> "$CALLS"; else cat "$MOUNTS"; fi')
         self.stub("systemctl", '''
 echo "systemctl $*" >> "$CALLS"
@@ -791,6 +791,34 @@ class RealRunTests(unittest.TestCase):
                 self.assertEqual(calls.count(retried), 2)
                 self.assertNotIn(skipped, calls)
                 self.assertNotIn(DOWNLOAD, calls)
+
+    def test_stable_download_requires_matching_kernel_before_swap(self):
+        for missing, release in (("25.10.10", "6.12.120-production+truenas"),
+                                 ("", "6.12.120-production+truenas"), ("", "")):
+            with self.subTest(missing=missing, release=release):
+                host = self.host()
+                (host.tree / "etc/version").write_text("25.10.9\n")
+                self.install(host, host.persist)
+                host.take_calls()
+                host.mounts.write_text("fixture on /usr type zfs (ro,relatime)\n")
+                (host.tree / "etc/version").write_text("25.10.10\n")
+                (host.persist / "led-ugreen.ko").write_text("old")
+                host.stub("uname", "echo 6.12.122-production+truenas")
+                host.stub("modinfo", MODINFO + f'echo "{release}"')
+
+                result = host.run("--yes", "--persist-dir", str(host.persist), MISSING=missing, ACTIVE="1")
+
+                calls = host.take_calls()
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("kernel mismatch: expected 6.12.122-production+truenas", result.stderr)
+                self.assertIn(release or "unknown", result.stderr)
+                self.assertIn("--module-file", result.stderr)
+                self.assertIn("/25.10.9/" if missing else "/25.10.10/", calls)
+                for command in ("mount -o", "depmod ", "systemctl stop", "rmmod ", "insmod "):
+                    self.assertNotIn(command, calls)
+                self.assertEqual((host.persist / "led-ugreen.ko").read_text(), "old")
+                self.assertEqual((host.persist / ".version").read_text(), "25.10.9\n")
+                self.assertEqual(list(host.persist.glob(".led-ugreen.ko.download.*")), [])
 
     def test_fallback_that_loads_makes_no_network_calls_at_the_next_boot(self):
         host = self.host()

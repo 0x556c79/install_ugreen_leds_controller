@@ -1579,10 +1579,8 @@ resolve_module_url() {
                 echo "WARNING: Using fallback kernel module"
                 echo "=========================================="
                 echo ""
-                echo "  WARNING: Kernel sources for TrueNAS ${running_version} are unavailable."
-                echo "           Falling back to sources from ${candidate}."
-                echo "           The kernel module will be built against an older minor release;"
-                echo "           if the kernel ABI has changed, the module may not load correctly."
+                echo "  No pre-built module found for TrueNAS ${running_version}."
+                echo "  The module for ${candidate} must match the running kernel release."
                 echo ""
                 log "Using fallback module for ${candidate} (running TrueNAS ${running_version})"
             fi
@@ -1636,13 +1634,14 @@ validate_downloaded_module() {
             return 1
         fi
     fi
-    if [ "${CONTROLLER_PROFILE}" = idx6011 ] || [ "${2:-}" = local ]; then
-        module_kernel=$(modinfo -F vermagic "${module_file}" 2>/dev/null | awk '{print $1}')
-        running_kernel=$(uname -r)
-        if [ "${module_kernel}" != "${running_kernel}" ]; then
-            echo "Downloaded module kernel mismatch: expected ${running_kernel}, got ${module_kernel}." >&2
-            return 1
+    running_kernel=$(uname -r) || return 1
+    if ! module_kernel=$(modinfo -F vermagic "${module_file}" 2>/dev/null | awk '{print $1}') ||
+        [ "${module_kernel}" != "${running_kernel}" ]; then
+        echo "Downloaded module kernel mismatch: expected ${running_kernel}, got ${module_kernel:-unknown}." >&2
+        if [ "${2:-}" != local ]; then
+            echo "Retry when the matching build is available or import a trusted build with --module-file /path/to/led-ugreen.ko." >&2
         fi
+        return 1
     fi
 
     return 0
